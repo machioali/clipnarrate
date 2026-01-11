@@ -1,0 +1,23 @@
+# env (secrets)
+.env
+.env.local
+.env*.local
+
+# next / node
+node_modules/
+.next/
+out/
+
+# caches & models
+.cache/
+.venv*/
+bark_models/
+sam3/
+sam3_service/
+
+# binaries
+ffmpeg.exe
+bin/
+
+# misc
+tsconfig.tsbuildinfo

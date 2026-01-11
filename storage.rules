@@ -1,0 +1,14 @@
+rules_version = '2';
+
+// Warning: These rules are insecure and allow public access.
+// This is for demonstration purposes only.
+// In a production app, you should restrict access to authenticated users.
+// See https://firebase.google.com/docs/storage/security for more information.
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Allow read and write access to all paths for now.
+    match /{allPaths=**} {
+      allow read, write;
+    }
+  }
+}

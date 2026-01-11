@@ -1,0 +1,1441 @@
+'use client'
+
+/* eslint-disable @next/next/no-img-element */
+
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
+import {
+  AlertCircle,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ClipboardCopy,
+  Clock,
+  Code,
+  FileImage,
+  Layers,
+  Loader2,
+  LucideIcon,
+  Mic,
+  Palette,
+  Scan,
+  Share2,
+  Sparkles,
+  Sun,
+  Upload,
+  Users,
+  Wand2,
+  X,
+} from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Slider } from '@/components/ui/slider'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import { cn } from '@/lib/utils'
+
+type ExtractedAttribute = {
+  key: string
+  label: string
+  value: string
+  confidence: number
+}
+
+type AnalysisModelInfo = {
+  model: string
+  version: string
+  parameters: Record<string, number>
+}
+
+type ExportPayload = {
+  meta: {
+    sourceType: string
+    tool: string
+    generatedAt: string
+    includeJsonTips: boolean
+  }
+  prompt: {
+    summary: string
+    long_form: string
+  }
+  attributes: Record<string, Record<string, string>>
+  metadata: AnalysisModelInfo
+}
+
+type ExtractionResult = {
+  summary: string
+  longFormPrompt: string
+  attributes: Record<string, ExtractedAttribute[]>
+  keywords: string[]
+  json: ExportPayload
+}
+
+type AttributeGroup = {
+  id: string
+  title: string
+  description: string
+  icon: LucideIcon
+  keys: string[]
+}
+
+const ATTRIBUTE_GROUPS: AttributeGroup[] = [
+  {
+    id: 'scene',
+    title: 'Scene & Composition',
+    description: 'Framing, perspective, and environmental anchors.',
+    icon: Layers,
+    keys: ['environment', 'camera', 'focal_length', 'framing', 'depth_of_field'],
+  },
+  {
+    id: 'subjects',
+    title: 'Subjects & Styling',
+    description: 'Characters, wardrobe, posture, and energy.',
+    icon: Users,
+    keys: ['primary_subject', 'secondary_subjects', 'wardrobe', 'pose', 'emotion'],
+  },
+  {
+    id: 'lighting',
+    title: 'Lighting & Atmosphere',
+    description: 'Light sources, color temperature, weather, and mood.',
+    icon: Sun,
+    keys: ['lighting', 'time_of_day', 'color_palette', 'atmosphere', 'weather'],
+  },
+  {
+    id: 'medium',
+    title: 'Medium & Finish',
+    description: 'Artistic treatment, texture, and presentation cues.',
+    icon: Wand2,
+    keys: ['medium', 'texture', 'post_processing', 'presentation', 'additional_notes'],
+  },
+]
+
+const SAMPLE_RICH_PROMPT =
+  'Sweeping cinematic vista of a bioluminescent rainforest at dusk, shot on an ultrawide lens from a mossy overlook. Two explorers in reflective environmental suits traverse hanging bridges while magenta fireflies drift through humid air. Rim lighting kisses wet foliage as volumetric shafts cut through cobalt mist, and the palette leans into neon blues, deep violets, and amber highlights. Hyperreal concept art with painterly detail, subtle film grain, and widescreen letterboxing.'
+
+const DEFAULT_MODEL_INFO: AnalysisModelInfo = {
+  model: 'clipnarrate/vision-prompt-large',
+  version: '2024-11-18',
+  parameters: {
+    detail_gain: 0.82,
+    creativity_bias: 0.35,
+    color_analysis: 0.76,
+    narrative_depth: 0.68,
+  },
+}
+
+const attributeLabel = (key: string) =>
+  key
+    .split('_')
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ')
+
+const createExportTemplate = (includeJsonTips: boolean): ExportPayload => ({
+  meta: {
+    sourceType: 'image',
+    tool: 'ClipNarrate Vision Prompt Extractor',
+    generatedAt: new Date().toISOString(),
+    includeJsonTips,
+  },
+  prompt: {
+    summary: '',
+    long_form: '',
+  },
+  attributes: ATTRIBUTE_GROUPS.reduce<Record<string, Record<string, string>>>(
+    (acc, group) => {
+      acc[group.id] = Object.fromEntries(group.keys.map((key) => [key, '']))
+      return acc
+    },
+    {}
+  ),
+  metadata: DEFAULT_MODEL_INFO,
+})
+
+const INITIAL_RESULT: ExtractionResult = (() => {
+  const template = createExportTemplate(true)
+  template.prompt.summary = 'Bioluminescent rainforest explorers, cinematic neon contrast'
+  template.prompt.long_form = SAMPLE_RICH_PROMPT
+  ATTRIBUTE_GROUPS.forEach((group) => {
+    template.attributes[group.id] = Object.fromEntries(
+      group.keys.map((key) => [key, key === 'additional_notes' ? 'Neon reflections; soft depth haze' : '—'])
+    )
+  })
+
+  return {
+    summary: 'Rich prompt summary will appear here after analyzing an image.',
+    longFormPrompt: SAMPLE_RICH_PROMPT,
+    attributes: Object.fromEntries(
+      ATTRIBUTE_GROUPS.map((group) => [
+        group.id,
+        group.keys.map((key) => ({
+          key,
+          label: attributeLabel(key),
+          value: template.attributes[group.id][key],
+          confidence: 0,
+        })),
+      ])
+    ),
+    keywords: ['cinematic', 'bioluminescent', 'explorers', 'volumetric light', 'rainforest'],
+    json: template,
+  }
+})()
+
+function downloadJson(data: ExportPayload, filename: string) {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(url)
+}
+
+export default function ImageToPromptPage() {
+  const [imageFile, setImageFile] = useState<File | null>(null)
+  const [imageUrl, setImageUrl] = useState<string | null>(null)
+  const [result, setResult] = useState<ExtractionResult>(INITIAL_RESULT)
+  const [analysisModel, setAnalysisModel] = useState<AnalysisModelInfo>(DEFAULT_MODEL_INFO)
+  const [isAnalyzing, setIsAnalyzing] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [detailLevel, setDetailLevel] = useState(0.8)
+  const [styleFocus, setStyleFocus] = useState(0.6)
+  const [narrativeFocus, setNarrativeFocus] = useState(0.5)
+  const [includeJsonTips, setIncludeJsonTips] = useState(true)
+  const [shareCopyState, setShareCopyState] = useState<'idle' | 'copied'>('idle')
+  const [assistInput, setAssistInput] = useState('')
+  const [assistLoading, setAssistLoading] = useState(false)
+  const [assistOutput, setAssistOutput] = useState('')
+  const [chipReference, setChipReference] = useState(false)
+  const [chipEnhance, setChipEnhance] = useState(true)
+  const [analysisPresetId, setAnalysisPresetId] = useState<'balanced' | 'narrative' | 'stylized' | 'technical'>('balanced')
+  const [referenceFile, setReferenceFile] = useState<File | null>(null)
+  const [referencePreviewUrl, setReferencePreviewUrl] = useState<string | null>(null)
+
+  const attributesRef = useRef<HTMLDivElement | null>(null)
+  const referenceInputRef = useRef<HTMLInputElement | null>(null)
+
+  const ANALYSIS_PRESETS = useMemo(
+    () => [
+      {
+        id: 'balanced' as const,
+        label: 'Balanced Storyboard',
+        ratio: '16:9',
+        description: 'Even distribution of detail, style, and narrative.',
+        orientation: 'landscape' as const,
+        settings: { detail: 0.75, style: 0.6, narrative: 0.55 },
+      },
+      {
+        id: 'narrative' as const,
+        label: 'Narrative Spotlight',
+        ratio: '3:4',
+        description: 'Emphasize story cues and atmospheric beats.',
+        orientation: 'portrait' as const,
+        settings: { detail: 0.65, style: 0.55, narrative: 0.8 },
+      },
+      {
+        id: 'stylized' as const,
+        label: 'Stylized Palette',
+        ratio: '1:1',
+        description: 'Lean into artistic language and medium descriptors.',
+        orientation: 'square' as const,
+        settings: { detail: 0.6, style: 0.85, narrative: 0.6 },
+      },
+      {
+        id: 'technical' as const,
+        label: 'Technical Breakdown',
+        ratio: '9:16',
+        description: 'Prioritize camera metadata and compositional structure.',
+        orientation: 'portrait' as const,
+        settings: { detail: 0.9, style: 0.55, narrative: 0.45 },
+      },
+    ],
+    []
+  )
+
+  const handleImageSelection = useCallback(
+    (file: File | null) => {
+      if (!file) {
+        setImageFile(null)
+        if (imageUrl) {
+          URL.revokeObjectURL(imageUrl)
+          setImageUrl(null)
+        }
+        return
+      }
+
+      if (!file.type.startsWith('image/')) {
+        setError('Upload a PNG, JPG, or WEBP image to analyze.')
+        return
+      }
+
+      if (file.size > 25 * 1024 * 1024) {
+        setError('Image too large. Keep under 25MB.')
+        return
+      }
+
+      setError(null)
+      setImageFile(file)
+      if (imageUrl) URL.revokeObjectURL(imageUrl)
+      setImageUrl(URL.createObjectURL(file))
+    },
+    [imageUrl]
+  )
+
+  const onImageDrop: React.DragEventHandler<HTMLDivElement> = useCallback(
+    (event) => {
+      event.preventDefault()
+      const file = event.dataTransfer.files?.[0] ?? null
+      handleImageSelection(file)
+    },
+    [handleImageSelection]
+  )
+
+  const resetResult = useCallback(() => {
+    setResult(INITIAL_RESULT)
+    setShareCopyState('idle')
+    setAssistOutput('')
+  }, [])
+
+  const synthesiseFallback = useCallback(() => {
+    const subjectBase = imageFile?.name?.replace(/\.[^.]+$/, '') || 'uploaded reference'
+    const detailDescriptor = detailLevel > 0.75 ? 'meticulously detailed' : detailLevel > 0.55 ? 'richly described' : 'clean, minimal'
+    const styleDescriptor = styleFocus > 0.75 ? 'stylized concept art' : styleFocus > 0.45 ? 'balanced cinematic' : 'documentary realist'
+    const narrativeDescriptor = narrativeFocus > 0.75 ? 'story-driven moment' : narrativeFocus > 0.5 ? 'atmospheric vignette' : 'observational snapshot'
+
+    const summary = `${styleDescriptor} depiction of ${subjectBase.replace(/[-_]/g, ' ')} captured as a ${narrativeDescriptor} with ${detailDescriptor} framing.`
+
+    const longFormPrompt = [
+      `${detailDescriptor} ${styleDescriptor} scene of ${subjectBase.replace(/[-_]/g, ' ')} rendered with luminous color contrasts.`,
+      `Shot on a ${detailLevel > 0.7 ? '24mm' : '50mm'} lens from a ${detailLevel > 0.6 ? 'dynamic low angle' : 'steady, eye-level perspective'},`,
+      `the composition guides the viewer toward a focal point bathed in ${styleFocus > 0.6 ? 'neon highlights' : 'soft, diffused light'}.`,
+      `Atmosphere is shaped by ${narrativeFocus > 0.65 ? 'motion cues—drifting particles and flowing fabric' : 'calm ambient haze'} while`,
+      `${styleFocus > 0.7 ? 'painterly textures and subtle bloom' : 'crisp photographic clarity'} finish the presentation.`,
+    ].join(' ')
+
+    const keywords = Array.from(
+      new Set([
+        styleDescriptor.split(' ')[0],
+        narrativeDescriptor.split(' ')[0],
+        detailDescriptor.split(' ')[1] || detailDescriptor,
+        styleFocus > 0.6 ? 'neon' : 'natural light',
+        detailLevel > 0.7 ? 'wide angle' : 'portrait lens',
+      ])
+    )
+
+    const attributeValues: Record<string, Record<string, string>> = {
+      scene: {
+        environment: narrativeFocus > 0.6 ? 'Immersive environment with layered depth and atmospheric haze' : 'Clean environment with defined focal staging',
+        camera: detailLevel > 0.7 ? 'Cinematic sweep with controlled camera glide' : 'Static composition emphasizing clarity',
+        focal_length: detailLevel > 0.7 ? '24mm ultrawide lens' : '50mm standard lens',
+        framing: narrativeFocus > 0.65 ? 'Leading lines toward central subject with cascading verticals' : 'Centered subject with balanced negative space',
+        depth_of_field: detailLevel > 0.7 ? 'Shallow depth with creamy bokeh falloff' : 'Moderate depth ensuring subject readability',
+      },
+      subjects: {
+        primary_subject: 'Primary figure posed with confident silhouette and intentional gaze',
+        secondary_subjects: styleFocus > 0.6 ? 'Support characters hinted via reflective surfaces and light trails' : 'Minimal supporting elements',
+        wardrobe: styleDescriptor.includes('concept') ? 'Futuristic layered wardrobe with iridescent materials' : 'Neutral-toned attire with tactile fabrics',
+        pose: narrativeDescriptor.includes('story') ? 'Expressive stance mid-motion with dynamic gesture' : 'Composed stance conveying calm presence',
+        emotion: narrativeFocus > 0.6 ? 'Sense of anticipation and discovery' : 'Contemplative calm',
+      },
+      lighting: {
+        lighting: styleFocus > 0.6 ? 'Contrasting rim lights with chromatic highlights' : 'Soft key light with gentle fill',
+        time_of_day: narrativeFocus > 0.6 ? 'Blue-hour transition with saturated sky' : 'Late afternoon warmth',
+        color_palette: styleFocus > 0.7 ? 'Electric violets and cyan highlights with amber accents' : 'Muted teals with warm neutrals',
+        atmosphere: narrativeFocus > 0.5 ? 'Suspended particulates catching light beams' : 'Light mist lending depth',
+        weather: 'Clear conditions enhanced with stylized ambience',
+      },
+      medium: {
+        medium: styleDescriptor.includes('concept') ? 'High-detail digital concept art' : 'High-resolution photographic rendering',
+        texture: styleDescriptor.includes('concept') ? 'Painterly strokes blended with crisp specular highlights' : 'Clean micro-contrast with filmic grain',
+        post_processing: styleFocus > 0.6 ? 'Subtle bloom and color grading for neon glow' : 'Color-balanced grade with gentle curves adjustment',
+        presentation: 'Widescreen cinematic crop with letterbox framing',
+        additional_notes: includeJsonTips
+          ? 'Structured for downstream diffusion prompt reuse; prioritise subjects, lighting, then atmosphere.'
+          : 'Ideal reference for downstream look development.',
+      },
+    }
+
+    const attributes = Object.fromEntries(
+      ATTRIBUTE_GROUPS.map((group) => [
+        group.id,
+        group.keys.map((key) => ({
+          key,
+          label: attributeLabel(key),
+          value: attributeValues[group.id as keyof typeof attributeValues][key] || '—',
+          confidence: Number(
+            (
+              Math.min(
+                0.92,
+                0.55 +
+                  (group.id === 'scene' ? detailLevel : group.id === 'subjects' ? styleFocus : narrativeFocus) * 0.45
+              ).toFixed(2)
+            )
+          ),
+        })),
+      ])
+    ) as ExtractionResult['attributes']
+
+    const updatedParameters = {
+      detail_gain: Number(Math.min(0.95, Math.max(0.35, detailLevel)).toFixed(2)),
+      creativity_bias: Number(Math.min(0.95, Math.max(0.25, styleFocus)).toFixed(2)),
+      color_analysis: Number(Math.min(0.95, 0.55 + styleFocus * 0.35).toFixed(2)),
+      narrative_depth: Number(Math.min(0.95, 0.45 + narrativeFocus * 0.5).toFixed(2)),
+    }
+
+    const json = createExportTemplate(includeJsonTips)
+    json.prompt.summary = summary
+    json.prompt.long_form = longFormPrompt
+    ATTRIBUTE_GROUPS.forEach((group) => {
+      json.attributes[group.id] = {}
+      group.keys.forEach((key) => {
+        json.attributes[group.id][key] =
+          attributeValues[group.id as keyof typeof attributeValues][key] || ''
+      })
+    })
+    json.metadata = {
+      model: 'clipnarrate/vision-prompt-fallback',
+      version: '2024-12-01',
+      parameters: updatedParameters,
+    }
+
+    setResult({
+      summary,
+      longFormPrompt,
+      attributes,
+      keywords,
+      json,
+    })
+
+    setAnalysisModel({
+      model: 'clipnarrate/vision-prompt-fallback',
+      version: '2024-12-01',
+      parameters: updatedParameters,
+    })
+
+    setShareCopyState('idle')
+  }, [detailLevel, includeJsonTips, imageFile, narrativeFocus, styleFocus])
+
+  const analyzeImage = useCallback(async () => {
+    if (!imageFile) {
+      setError('Upload an image to begin extraction.')
+      return
+    }
+
+    try {
+      setIsAnalyzing(true)
+      setError(null)
+
+      const form = new FormData()
+      form.append('image', imageFile)
+      form.append('detail_level', String(detailLevel))
+      form.append('style_focus', String(styleFocus))
+      form.append('narrative_focus', String(narrativeFocus))
+      form.append('include_json_tips', String(includeJsonTips))
+
+      const response = await fetch('/api/itp', {
+        method: 'POST',
+        body: form,
+      })
+
+      if (!response.ok) {
+        throw new Error(await response.text())
+      }
+
+      const payload = (await response.json()) as {
+        success?: boolean
+        summary?: string
+        longFormPrompt?: string
+        keywords?: string[]
+        attributes?: ExtractionResult['attributes']
+        json?: ExportPayload
+        model?: AnalysisModelInfo
+        message?: string
+      }
+
+      if (!payload?.success) {
+        throw new Error(payload?.message || 'Failed to analyze image.')
+      }
+
+      setResult((prev) => ({
+        summary: payload.summary ?? prev.summary,
+        longFormPrompt: payload.longFormPrompt ?? prev.longFormPrompt,
+        attributes: payload.attributes ?? prev.attributes,
+        keywords: payload.keywords ?? prev.keywords,
+        json: payload.json ?? prev.json,
+      }))
+
+      if (payload.model) {
+        setAnalysisModel(payload.model)
+      } else {
+        setAnalysisModel((prev) => ({
+          ...prev,
+          parameters: {
+            detail_gain: Number(Math.min(0.95, Math.max(0.35, detailLevel)).toFixed(2)),
+            creativity_bias: Number(Math.min(0.95, Math.max(0.25, styleFocus)).toFixed(2)),
+            color_analysis: Number(Math.min(0.95, 0.55 + styleFocus * 0.35).toFixed(2)),
+            narrative_depth: Number(Math.min(0.95, 0.45 + narrativeFocus * 0.5).toFixed(2)),
+          },
+        }))
+      }
+
+      setShareCopyState('idle')
+      setAssistOutput('')
+    } catch (err) {
+      console.error('[ITP] analysis error:', err)
+      setError(err instanceof Error ? err.message : 'Image analysis failed.')
+      synthesiseFallback()
+      setAssistOutput('')
+    } finally {
+      setIsAnalyzing(false)
+    }
+  }, [detailLevel, imageFile, includeJsonTips, narrativeFocus, styleFocus, synthesiseFallback])
+
+  const selectedAnalysisPreset = useMemo(
+    () => ANALYSIS_PRESETS.find((preset) => preset.id === analysisPresetId) ?? ANALYSIS_PRESETS[0],
+    [ANALYSIS_PRESETS, analysisPresetId]
+  )
+
+  const applyAnalysisPreset = useCallback(
+    (presetId: typeof analysisPresetId) => {
+      const preset = ANALYSIS_PRESETS.find((item) => item.id === presetId)
+      if (!preset) return
+      setAnalysisPresetId(preset.id)
+      setDetailLevel(preset.settings.detail)
+      setStyleFocus(preset.settings.style)
+      setNarrativeFocus(preset.settings.narrative)
+    },
+    [ANALYSIS_PRESETS]
+  )
+
+  const activeAssistTags = useMemo(() => {
+    const tags: string[] = []
+    if (chipReference) tags.push('reference')
+    if (chipEnhance) tags.push('enhance')
+    return tags
+  }, [chipEnhance, chipReference])
+
+  const handleReferenceFileChange = useCallback(
+    (event: React.ChangeEvent<HTMLInputElement>) => {
+      const file = event.target.files?.[0] ?? null
+
+      if (!file) {
+        setReferenceFile(null)
+        if (referencePreviewUrl) {
+          URL.revokeObjectURL(referencePreviewUrl)
+          setReferencePreviewUrl(null)
+        }
+        setChipReference(false)
+        return
+      }
+
+      if (!file.type.startsWith('image/')) {
+        setAssistOutput('Please upload an image file (PNG, JPG, or WEBP).')
+        setChipReference(false)
+        event.target.value = ''
+        return
+      }
+
+      if (file.size > 25 * 1024 * 1024) {
+        setAssistOutput('Image too large. Keep under 25MB.')
+        setChipReference(false)
+        event.target.value = ''
+        return
+      }
+
+      setAssistOutput('')
+      setReferenceFile(file)
+      setChipReference(true)
+      if (referencePreviewUrl) {
+        URL.revokeObjectURL(referencePreviewUrl)
+      }
+      setReferencePreviewUrl(URL.createObjectURL(file))
+    },
+    [referencePreviewUrl]
+  )
+
+  const clearReference = useCallback(() => {
+    setReferenceFile(null)
+    if (referencePreviewUrl) {
+      URL.revokeObjectURL(referencePreviewUrl)
+      setReferencePreviewUrl(null)
+    }
+    setChipReference(false)
+    if (referenceInputRef.current) {
+      referenceInputRef.current.value = ''
+    }
+  }, [referencePreviewUrl])
+
+  const askAssistant = useCallback(async () => {
+    const instructions = assistInput.trim()
+    if (!instructions) return
+
+    try {
+      setAssistLoading(true)
+
+      const response = await fetch('/api/enhance-prompt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: result.longFormPrompt,
+          instructions,
+          tags: activeAssistTags,
+          referenceImageName: chipReference && referenceFile ? referenceFile.name : undefined,
+        }),
+      })
+
+      if (!response.ok) {
+        throw new Error(await response.text())
+      }
+
+      const data = (await response.json()) as { enhancedPrompt?: string; summary?: string; output?: string }
+
+      setResult((previous) => ({
+        ...previous,
+        longFormPrompt: data.enhancedPrompt?.trim() ?? `${previous.longFormPrompt}${previous.longFormPrompt ? '\n\n' : ''}${instructions}`,
+        summary: data.summary?.trim() ?? previous.summary,
+      }))
+
+      if (data.output) {
+        setAssistOutput(data.output)
+      } else {
+        setAssistOutput('Directions applied. Review the updated prompt above.')
+      }
+
+      setAssistInput('')
+    } catch (err) {
+      console.error('[ITP] assistant request failed', err)
+      setAssistOutput(err instanceof Error ? err.message : 'Unable to refine prompt right now.')
+    } finally {
+      setAssistLoading(false)
+    }
+  }, [activeAssistTags, assistInput, chipReference, referenceFile, result.longFormPrompt])
+
+  const copyPromptToClipboard = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(result.longFormPrompt)
+      setShareCopyState('copied')
+      setTimeout(() => setShareCopyState('idle'), 1500)
+    } catch (err) {
+      console.error('Copy prompt failed', err)
+    }
+  }, [result.longFormPrompt])
+
+  const sharePrompt = useCallback(() => {
+    if (navigator.share) {
+      navigator
+        .share({
+          title: 'Extracted Image Prompt',
+          text: result.longFormPrompt,
+        })
+        .catch(() => {})
+    } else {
+      copyPromptToClipboard()
+    }
+  }, [copyPromptToClipboard, result.longFormPrompt])
+
+  const exportJson = useCallback(() => {
+    const derivedName = imageFile ? imageFile.name.replace(/\.[^.]+$/, '') : 'image-prompt'
+    downloadJson(result.json, `${derivedName}-prompt.json`)
+  }, [imageFile, result.json])
+
+  useEffect(() => {
+    return () => {
+      if (imageUrl) URL.revokeObjectURL(imageUrl)
+      if (referencePreviewUrl) URL.revokeObjectURL(referencePreviewUrl)
+    }
+  }, [imageUrl, referencePreviewUrl])
+
+  useEffect(() => {
+    attributesRef.current?.scrollTo({ top: 0 })
+  }, [result])
+
+  const confidentAttributes = useMemo(() => {
+    return ATTRIBUTE_GROUPS.map((group) => ({
+      ...group,
+      entries: (result.attributes[group.id] ?? [])
+        .filter((attr) => attr.value && attr.value !== '—')
+        .sort((a, b) => b.confidence - a.confidence),
+    }))
+  }, [result.attributes])
+
+  const totalSignals = confidentAttributes.reduce((acc, group) => acc + group.entries.length, 0)
+  const statusLabel = isAnalyzing ? 'Analyzing' : error ? 'Attention' : 'Idle'
+  const statusColor = isAnalyzing
+    ? 'bg-[#ecf0ff] text-[#4a6cff]'
+    : error
+      ? 'bg-[#ffe5e5] text-[#d74c4c]'
+      : 'bg-[#f0f3ff] text-[#4a5bb9]'
+
+  const parameterEntries = useMemo(
+    () => Object.entries(analysisModel?.parameters ?? {}),
+    [analysisModel?.parameters]
+  )
+
+  const exportMeta = result.json.meta
+  const generatedTimestamp = exportMeta?.generatedAt
+  const generatedLabel = useMemo(() => {
+    if (!generatedTimestamp) return '—'
+    const date = new Date(generatedTimestamp)
+    if (Number.isNaN(date.getTime())) return '—'
+    return date.toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    })
+  }, [generatedTimestamp])
+
+  const renderCurrentExtractionCard = () => (
+    <section className="rounded-2xl border border-[#e4e8ff] bg-white px-6 py-6 shadow-[0_18px_42px_rgba(65,82,132,0.08)]">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h3 className="text-sm font-semibold text-[#1c2451]">Current Extraction</h3>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={resetResult}
+          className="text-xs font-semibold uppercase tracking-[0.24em] text-[#4a6cff] transition hover:text-[#2f3fa0]"
+        >
+          Reset output
+        </Button>
+      </div>
+      <div className="mt-4 space-y-4">
+        <div className="rounded-[20px] border border-[#d9e0ff] bg-gradient-to-br from-white via-[#f7f8ff] to-[#e8edff] p-5 shadow-[0_16px_32px_rgba(57,72,132,0.12)]">
+          <div className="flex items-start gap-3 text-[#1c2451]">
+            <div className="flex h-12 w-12 flex-none items-center justify-center rounded-2xl bg-[#2d6bff] text-white shadow-[0_12px_30px_rgba(45,107,255,0.32)]">
+              <Scan className="h-5 w-5" />
+            </div>
+            <div className="space-y-3 text-sm">
+              <div>
+                <p className="text-[0.55rem] font-semibold uppercase tracking-[0.3em] text-[#5a6ab4]">Summary</p>
+                <h3 className="mt-1 text-base font-semibold text-[#1c2451]">
+                  {result.summary
+                    ? result.summary.length > 80
+                      ? `${result.summary.slice(0, 77)}…`
+                      : result.summary
+                    : 'Awaiting analysis'}
+                </h3>
+              </div>
+              <p className="text-xs text-[#6f7aa3]">
+                {result.keywords.length > 0
+                  ? `Key terms: ${result.keywords.slice(0, 4).join(', ')}${result.keywords.length > 4 ? '…' : ''}`
+                  : 'Upload an image to populate key terms.'}
+              </p>
+              <div className="space-y-2 text-xs text-[#56649c]">
+                <div className="flex items-center justify-between rounded-xl bg-white/75 px-3 py-2">
+                  <span className="uppercase tracking-[0.28em] text-[#7b85b8]">Detail level</span>
+                  <span className="font-semibold text-[#1c2451]">{Math.round(detailLevel * 100)}%</span>
+                </div>
+                <div className="flex items-center justify-between rounded-xl bg-white/75 px-3 py-2">
+                  <span className="uppercase tracking-[0.28em] text-[#7b85b8]">Stylistic focus</span>
+                  <span className="font-semibold text-[#1c2451]">{Math.round(styleFocus * 100)}%</span>
+                </div>
+                <div className="flex items-center justify-between rounded-xl bg-white/75 px-3 py-2">
+                  <span className="uppercase tracking-[0.28em] text-[#7b85b8]">Narrative depth</span>
+                  <span className="font-semibold text-[#1c2451]">{Math.round(narrativeFocus * 100)}%</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="rounded-[20px] border border-[#d9e0ff] bg-white p-5 shadow-[0_16px_32px_rgba(57,72,132,0.08)]">
+          <p className="text-xs uppercase tracking-[0.3em] text-[#9aa4d0]">Keywords</p>
+          <div className="mt-3 flex flex-wrap gap-2 text-xs">
+            {result.keywords.length ? (
+              result.keywords.map((keyword) => (
+                <span key={keyword} className="rounded-full border border-[#e0e6ff] bg-[#f5f7ff] px-3 py-1 text-[#4250a3]">
+                  {keyword}
+                </span>
+              ))
+            ) : (
+              <span className="text-[#7d89b8]">Keywords will appear after analysis.</span>
+            )}
+          </div>
+          <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-1">
+            <Button
+              variant="outline"
+              className="rounded-full border border-[#dfe5ff] bg-[#f8f9ff] text-xs font-semibold uppercase tracking-[0.24em] text-[#1c2451] transition hover:border-[#4a6cff] hover:text-[#2f3fa0]"
+              onClick={copyPromptToClipboard}
+            >
+              {shareCopyState === 'copied' ? <Check className="mr-2 h-4 w-4" /> : <ClipboardCopy className="mr-2 h-4 w-4" />}
+              Copy prompt
+            </Button>
+            <Button
+              variant="outline"
+              className="rounded-full border border-[#dfe5ff] bg-[#f8f9ff] text-xs font-semibold uppercase tracking-[0.24em] text-[#1c2451] transition hover:border-[#4a6cff] hover:text-[#2f3fa0]"
+              onClick={sharePrompt}
+            >
+              <Share2 className="mr-2 h-4 w-4" /> Share prompt
+            </Button>
+            <Button
+              variant="outline"
+              className="rounded-full border border-[#dfe5ff] bg-[#f8f9ff] text-xs font-semibold uppercase tracking-[0.24em] text-[#1c2451] transition hover:border-[#4a6cff] hover:text-[#2f3fa0]"
+              onClick={exportJson}
+            >
+              <Code className="mr-2 h-4 w-4" /> Export JSON
+            </Button>
+            <Button
+              variant="outline"
+              className="rounded-full border border-[#dfe5ff] bg-[#f8f9ff] text-xs font-semibold uppercase tracking-[0.24em] text-[#1c2451] transition hover:border-[#4a6cff] hover:text-[#2f3fa0]"
+              onClick={analyzeImage}
+              disabled={isAnalyzing}
+            >
+              {isAnalyzing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Wand2 className="mr-2 h-4 w-4" />}
+              Analyze again
+            </Button>
+          </div>
+        </div>
+      </div>
+    </section>
+  )
+
+  const renderAttributeBreakdownCard = () => (
+    <section className="rounded-2xl border border-[#e4e8ff] bg-white px-6 py-6 shadow-[0_18px_42px_rgba(65,82,132,0.08)]">
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-semibold text-[#1c2451]">Attribute Breakdown</h3>
+        <span className="rounded-full bg-[#f0f3ff] px-3 py-1 text-xs font-semibold text-[#4a6cff]">{totalSignals} signals</span>
+      </div>
+      <div ref={attributesRef} className="mt-4 flex max-h-[520px] flex-col gap-4 overflow-y-auto pr-2">
+        {confidentAttributes.map((group) => (
+          <div key={group.id} className="rounded-2xl border border-[#e4e8ff] bg-[#f8f9ff] px-4 py-4 shadow-sm">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 flex-none items-center justify-center text-[#4a6cff]">
+                <group.icon className="h-5 w-5" />
+              </div>
+              <div>
+                <h4 className="text-sm font-semibold text-[#1c2451]">{group.title}</h4>
+                <p className="text-xs text-[#6f7aa3]">{group.description}</p>
+              </div>
+            </div>
+            <div className="mt-4 space-y-3 text-sm text-[#56649c]">
+              {group.entries.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-[#dfe5ff] bg-white/70 px-4 py-3 text-xs text-[#8b96c1]">
+                  Awaiting extraction results for this group.
+                </p>
+              ) : (
+                group.entries.map((entry) => (
+                  <div key={entry.key} className="rounded-xl border border-[#e4e8ff] bg-white px-4 py-3">
+                    <div className="flex items-center justify-between text-xs uppercase tracking-[0.24em] text-[#9aa4d0]">
+                      <span>{entry.label}</span>
+                      <span className="rounded-full bg-[#ecf0ff] px-2 py-0.5 text-[0.62rem] font-semibold text-[#243292]">
+                        {Math.round(entry.confidence * 100)}%
+                      </span>
+                    </div>
+                    <p className="mt-2 text-sm text-[#1c2451]">{entry.value}</p>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+
+  const renderModelNotesCard = () => (
+    <section className="rounded-2xl border border-[#e4e8ff] bg-white px-6 py-6 shadow-[0_18px_42px_rgba(65,82,132,0.08)]">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h3 className="text-sm font-semibold text-[#1c2451]">Model & Export Notes</h3>
+        <span className="rounded-full bg-[#f0f3ff] px-3 py-1 text-xs font-semibold text-[#4a6cff]">
+          Updated {generatedLabel}
+        </span>
+      </div>
+      <div className="mt-4 space-y-4 text-sm text-[#56649c]">
+        <div className="rounded-xl border border-[#e4e8ff] bg-[#f8f9ff] px-4 py-3">
+          <p className="text-xs uppercase tracking-[0.24em] text-[#9aa4d0]">Model</p>
+          <p className="mt-1 text-sm font-semibold text-[#1c2451]">{analysisModel.model}</p>
+          <p className="text-xs text-[#8b96c1]">Version {analysisModel.version}</p>
+        </div>
+        <div className="rounded-xl border border-[#e4e8ff] bg-[#f8f9ff] px-4 py-3">
+          <p className="text-xs uppercase tracking-[0.24em] text-[#9aa4d0]">Export metadata</p>
+          <p className="mt-1 text-sm text-[#1c2451]">Source: {exportMeta?.sourceType ?? '—'}</p>
+          <p className="text-sm text-[#1c2451]">Tool: {exportMeta?.tool ?? '—'}</p>
+          <p className="text-xs text-[#8b96c1]">JSON tips included: {exportMeta?.includeJsonTips ? 'Yes' : 'No'}</p>
+        </div>
+        <div>
+          <p className="text-xs uppercase tracking-[0.24em] text-[#9aa4d0]">Parameter blend</p>
+          <div className="mt-2 space-y-2">
+            {parameterEntries.length ? (
+              parameterEntries.map(([key, value]) => (
+                <div
+                  key={key}
+                  className="flex items-center justify-between rounded-lg border border-[#e4e8ff] bg-[#f8f9ff] px-4 py-2"
+                >
+                  <span className="text-xs font-semibold uppercase tracking-[0.2em] text-[#8b96c1]">{attributeLabel(key)}</span>
+                  <span className="text-sm font-semibold text-[#1c2451]">{Math.round(value * 100)}%</span>
+                </div>
+              ))
+            ) : (
+              <p className="rounded-lg border border-dashed border-[#dfe5ff] bg-white/70 px-4 py-3 text-xs text-[#8b96c1]">
+                Parameter metadata will populate after analysis.
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+    </section>
+  )
+
+  return (
+    <>
+      <div className="relative flex min-h-screen overflow-hidden bg-[#f7f8ff] text-[#1c2451]">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-6 pb-32 pt-10 sm:px-10 lg:px-12 xl:px-16">
+          <header className="flex flex-col gap-6 md:flex-row md:items-end md:justify-between">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-[0.32em] text-[#9aa4d0]">Visual Lab</p>
+              <h1 className="mt-3 text-3xl font-semibold text-[#1c2451]">Image to Prompt Extractor</h1>
+              <p className="mt-3 max-w-2xl text-sm text-[#64709a]">
+                Upload reference imagery and distill it into richly detailed prompts. Tune narrative depth, stylistic emphasis, and export structured JSON for downstream creative pipelines.
+              </p>
+            </div>
+            <div className="flex items-center gap-8 text-xs uppercase tracking-[0.32em] text-[#7b84ad]">
+              <div>
+                <span className="block text-[0.62rem] text-[#a4aed6]">Keywords</span>
+                <span className="mt-1 block text-xl font-semibold text-[#1c2451]">{result.keywords.length}</span>
+              </div>
+              <div>
+                <span className="block text-[0.62rem] text-[#a4aed6]">Confidence</span>
+                <span className="mt-1 block text-xl font-semibold text-[#1c2451]">
+                  {Math.min(100, Math.round(totalSignals * 6.5))}%
+                </span>
+              </div>
+            </div>
+          </header>
+
+          <div className="mt-8 flex flex-col gap-8 lg:flex-row lg:items-start lg:gap-10 xl:gap-12">
+            <div className="flex-1 space-y-8">
+              <section className="overflow-hidden rounded-[26px] border border-[#e2e7ff] bg-white shadow-[0_24px_60px_rgba(74,96,144,0.12)]">
+                <div className="flex flex-col gap-4 border-b border-[#eef1ff] px-8 py-6 md:flex-row md:items-center md:justify-between">
+                <div>
+                  <h2 className="text-lg font-semibold text-[#1c2451]">Extraction Workspace</h2>
+                  <p className="mt-1 text-sm text-[#66739e]">
+                    Configure analysis focus, upload imagery, and review the generated prompt breakdown.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-4 text-xs text-[#66739e]">
+                  <div className="flex items-center gap-2">
+                    <span className="inline-flex h-2.5 w-2.5 rounded-full bg-[#4a6cff]" />
+                    <span>Status:</span>
+                    <span className={cn('rounded-full px-3 py-1 text-xs font-medium uppercase tracking-[0.28em] transition', statusColor)}>
+                      {statusLabel}
+                    </span>
+                  </div>
+                  <div className="hidden h-4 w-px rounded-full bg-[#dde4ff] md:block" />
+                  <div className="flex items-center gap-2">
+                    <Clock className="h-4 w-4 text-[#4a6cff]" />
+                    <span>{isAnalyzing ? 'Running vision model…' : 'Standing by'}</span>
+                  </div>
+                  <div className="hidden h-4 w-px rounded-full bg-[#dde4ff] md:block" />
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-2 rounded-full border border-[#dfe5ff] bg-white/90 px-3.5 py-1.5 text-left text-[11px] font-semibold uppercase tracking-[0.24em] text-[#4a5bb9] shadow-sm transition hover:border-[#c9d2ff] hover:text-[#1c2451]"
+                      >
+                        <span
+                          className={cn(
+                            'flex items-center justify-center rounded-md border border-[#dfe5ff] bg-gradient-to-br from-[#f4f6ff] via-white to-[#e6edff] shadow-sm',
+                            selectedAnalysisPreset?.orientation === 'landscape'
+                              ? 'h-4 w-6'
+                              : selectedAnalysisPreset?.orientation === 'portrait'
+                                ? 'h-6 w-4'
+                                : 'h-5 w-5'
+                          )}
+                        />
+                        <span className="flex flex-col leading-tight text-left normal-case tracking-normal">
+                          <span className="text-[11px] font-semibold text-[#1c2451]">
+                            {selectedAnalysisPreset?.label ?? 'Select preset'}
+                          </span>
+                          <span className="text-[10px] font-medium uppercase tracking-[0.26em] text-[#8b96c1]">
+                            {selectedAnalysisPreset?.ratio ?? '—'} Analysis
+                          </span>
+                        </span>
+                        <ChevronDown className="h-3.5 w-3.5 text-[#a3add3]" />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent
+                      align="end"
+                      sideOffset={8}
+                      className="w-72 rounded-2xl border border-[#dfe5ff] bg-white/95 p-2 text-[#4b557c] shadow-xl backdrop-blur"
+                    >
+                      {ANALYSIS_PRESETS.map((preset) => (
+                        <DropdownMenuItem
+                          key={preset.id}
+                          onSelect={() => applyAnalysisPreset(preset.id)}
+                          className={cn(
+                            'group flex items-center gap-3 rounded-lg px-2.5 py-2 text-left text-[11px] outline-none transition',
+                            preset.id === analysisPresetId ? 'bg-[#edf1ff] text-[#1c2451]' : 'hover:bg-[#f4f6ff] hover:text-[#1c2451]'
+                          )}
+                        >
+                          <span
+                            className={cn(
+                              'flex items-center justify-center rounded-md border border-[#dfe5ff] bg-gradient-to-br from-[#f4f6ff] via-white to-[#dbe4ff] shadow-sm transition group-hover:from-[#e9edff] group-hover:to-white',
+                              preset.orientation === 'landscape'
+                                ? 'h-6 w-10'
+                                : preset.orientation === 'portrait'
+                                  ? 'h-10 w-6'
+                                  : 'h-7 w-7'
+                            )}
+                          />
+                          <div className="flex flex-1 flex-col leading-tight">
+                            <span className="text-[13px] font-semibold text-[#1c2451]">{preset.label}</span>
+                            <span className="text-[11px] font-medium text-[#4a6cff]">{preset.ratio}</span>
+                            <span className="text-[10px] text-[#8c96bd]">{preset.description}</span>
+                          </div>
+                          {preset.id === analysisPresetId ? (
+                            <span className="ml-auto inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#4a6cff]/10 text-[#4a6cff]">
+                              <span className="h-2 w-2 rounded-full bg-[#4a6cff]" />
+                            </span>
+                          ) : null}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              </div>
+
+                <div className="px-8 py-6">
+                {error ? (
+                  <div className="mb-6 flex items-start gap-3 rounded-2xl border border-[#ffd8d8] bg-[#fff2f2] px-4 py-3 text-sm text-[#c83636]">
+                    <AlertCircle className="mt-0.5 h-4 w-4" />
+                    <p>{error}</p>
+                  </div>
+                ) : null}
+
+                  <div className="space-y-6">
+                    <section className="rounded-2xl border border-[#e4e8ff] bg-white px-6 py-6 shadow-[0_18px_42px_rgba(65,82,132,0.08)]">
+                      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                        <div>
+                          <h3 className="text-sm font-semibold text-[#1c2451]">Upload Reference</h3>
+                          <p className="text-xs text-[#66739e]">
+                            Drag an image or browse files. We analyze locally and send securely for metadata extraction.
+                          </p>
+                        </div>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            setImageFile(null)
+                            if (imageUrl) {
+                              URL.revokeObjectURL(imageUrl)
+                              setImageUrl(null)
+                            }
+                            resetResult()
+                          }}
+                          className="rounded-full border border-[#dfe5ff] bg-[#f8f9ff] px-4 text-xs font-semibold uppercase tracking-[0.24em] text-[#1c2451] hover:border-[#4a6cff] hover:text-[#2f3fa0]"
+                        >
+                          Reset
+                        </Button>
+                      </div>
+
+                      <div
+                        onDrop={onImageDrop}
+                        onDragOver={(event) => {
+                          event.preventDefault()
+                          event.dataTransfer.dropEffect = 'copy'
+                        }}
+                        className="mt-4 flex flex-col items-center gap-4 rounded-2xl border border-dashed border-[#c7d2ff] bg-[#f8f9ff] p-8 text-center text-sm text-[#66739e] shadow-[0_12px_30px_rgba(65,82,132,0.12)]"
+                      >
+                        <div className="flex h-16 w-16 items-center justify-center rounded-full bg-white text-[#4a6cff] shadow-[0_12px_24px_rgba(74,108,255,0.24)]">
+                          <FileImage className="h-8 w-8" />
+                        </div>
+                        <div>
+                          <p className="text-base font-semibold text-[#1c2451]">
+                            {imageFile ? imageFile.name : 'Drop your reference image here'}
+                          </p>
+                          <p className="mt-1 text-xs text-[#7d89b8]">
+                            PNG, JPG, WEBP up to 25MB. High-resolution sources yield richer prompts.
+                          </p>
+                        </div>
+                        <label className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-[#dfe5ff] bg-white px-4 py-2 text-xs font-semibold uppercase tracking-[0.24em] text-[#1c2451] transition hover:border-[#4a6cff] hover:text-[#2f3fa0]">
+                          <Upload className="h-4 w-4" /> Browse files
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            className="hidden"
+                            onChange={(event) => handleImageSelection(event.target.files?.[0] ?? null)}
+                          />
+                        </label>
+                        {imageUrl ? (
+                          <div className="mt-6 w-full overflow-hidden rounded-2xl border border-[#dfe5ff]">
+                            <img src={imageUrl} alt="Reference" className="w-full object-cover" />
+                          </div>
+                        ) : (
+                          <div className="mt-6 w-full rounded-2xl border border-dashed border-[#dfe5ff] bg-white/70 px-6 py-5 text-left text-xs text-[#8b96c1]">
+                            <p className="font-semibold uppercase tracking-[0.2em] text-[#1c2451]">What we extract:</p>
+                            <ul className="mt-2 list-disc space-y-1 pl-4">
+                              <li>Camera metadata, focal length, and lens cues.</li>
+                              <li>Primary and secondary subject styling.</li>
+                              <li>Lighting mood, color palette, and atmosphere.</li>
+                              <li>Medium, texture, and post-processing hints.</li>
+                            </ul>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="mt-6 grid gap-6 md:grid-cols-2">
+                        <div className="space-y-4">
+                          <div className="flex items-center justify-between">
+                            <div>
+                              <p className="text-sm font-semibold text-[#1c2451]">Detail density</p>
+                              <p className="text-xs text-[#7d89b8]">Higher values yield longer, more exhaustive prompts.</p>
+                            </div>
+                            <span className="rounded-full bg-[#ecf0ff] px-3 py-1 text-xs font-semibold text-[#243292]">
+                              {Math.round(detailLevel * 100)}%
+                            </span>
+                          </div>
+                          <Slider
+                            min={0.3}
+                            max={1}
+                            step={0.05}
+                            value={[detailLevel]}
+                            onValueChange={(value) => setDetailLevel(value[0] ?? 0.8)}
+                            className="[&>[data-slider-track]]:h-[6px] [&>[data-slider-track]]:rounded-full [&>[data-slider-track]]:bg-[#e3e9ff] [&>[data-slider-range]]:bg-[#4a6cff]"
+                          />
+                        </div>
+
+                        <div className="space-y-4">
+                          <div className="flex items-center justify-between">
+                            <div>
+                              <p className="text-sm font-semibold text-[#1c2451]">Stylistic emphasis</p>
+                              <p className="text-xs text-[#7d89b8]">Dial up aesthetic keywords and medium descriptors.</p>
+                            </div>
+                            <span className="rounded-full bg-[#ecf0ff] px-3 py-1 text-xs font-semibold text-[#243292]">
+                              {Math.round(styleFocus * 100)}%
+                            </span>
+                          </div>
+                          <Slider
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            value={[styleFocus]}
+                            onValueChange={(value) => setStyleFocus(value[0] ?? 0.6)}
+                            className="[&>[data-slider-track]]:h-[6px] [&>[data-slider-track]]:rounded-full [&>[data-slider-track]]:bg-[#e3e9ff] [&>[data-slider-range]]:bg-[#7a94ff]"
+                          />
+                        </div>
+
+                        <div className="space-y-4">
+                          <div className="flex items-center justify-between">
+                            <div>
+                              <p className="text-sm font-semibold text-[#1c2451]">Narrative depth</p>
+                              <p className="text-xs text-[#7d89b8]">Higher values yield more descriptive prompts.</p>
+                            </div>
+                            <span className="rounded-full bg-[#ecf0ff] px-3 py-1 text-xs font-semibold text-[#243292]">
+                              {Math.round(narrativeFocus * 100)}%
+                            </span>
+                          </div>
+                          <Slider
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            value={[narrativeFocus]}
+                            onValueChange={(value) => setNarrativeFocus(value[0] ?? 0.5)}
+                            className="[&>[data-slider-track]]:h-[6px] [&>[data-slider-track]]:rounded-full [&>[data-slider-track]]:bg-[#e3e9ff] [&>[data-slider-range]]:bg-[#7a94ff]"
+                          />
+                        </div>
+
+                        <div className="space-y-4">
+                          <div className="flex items-center justify-between">
+                            <div>
+                              <p className="text-sm font-semibold text-[#1c2451]">Include JSON tips</p>
+                              <p className="text-xs text-[#7d89b8]">Add helpful JSON formatting advice to the output.</p>
+                            </div>
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={includeJsonTips}
+                              onClick={() => setIncludeJsonTips((prev) => !prev)}
+                              className={cn(
+                                'inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold uppercase tracking-[0.24em] transition',
+                                includeJsonTips
+                                  ? 'border-[#4a6cff] bg-white text-[#2f3fa0] shadow-[0_6px_14px_rgba(74,108,255,0.2)]'
+                                  : 'border-[#dfe5ff] bg-[#f8f9ff] text-[#7f8ab5] hover:text-[#1c2451]'
+                              )}
+                            >
+                              <span className="inline-flex h-2.5 w-2.5 rounded-full bg-current" />
+                              {includeJsonTips ? 'Enabled' : 'Disabled'}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </section>
+                  </div>
+                  <section className="rounded-[26px] border border-[#e2e7ff] bg-white shadow-[0_24px_60px_rgba(74,96,144,0.12)]">
+                <div className="px-6 py-6 sm:px-8">
+                  <h2 className="text-base font-semibold text-[#1c2451]">Analysis Parameters</h2>
+                  <p className="mt-1 text-sm text-[#66739e]">
+                    Adjust model weighting to guide how prompts are generated when exporting or re-running analysis.
+                  </p>
+                  <div className="mt-6 grid gap-6 md:grid-cols-2 xl:grid-cols-4">
+                    <div className="space-y-4">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <p className="text-sm font-semibold text-[#1c2451]">Detail gain</p>
+                          <p className="text-xs text-[#7d89b8]">Controls texture fidelity and camera metadata.</p>
+                        </div>
+                        <span className="rounded-full bg-[#ecf0ff] px-3 py-1 text-xs font-semibold text-[#243292]">
+                          {Math.round(analysisModel.parameters.detail_gain * 100)}%
+                        </span>
+                      </div>
+                      <Slider
+                        min={0.3}
+                        max={1}
+                        step={0.05}
+                        value={[analysisModel.parameters.detail_gain]}
+                        onValueChange={(value) =>
+                          setAnalysisModel((prev) => ({
+                            ...prev,
+                            parameters: { ...prev.parameters, detail_gain: value[0] ?? prev.parameters.detail_gain },
+                          }))
+                        }
+                        className="[&>[data-slider-track]]:h-[6px] [&>[data-slider-track]]:rounded-full [&>[data-slider-track]]:bg-[#e3e9ff] [&>[data-slider-range]]:bg-[#4a6cff]"
+                      />
+                    </div>
+
+                    <div className="space-y-4">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <p className="text-sm font-semibold text-[#1c2451]">Creativity bias</p>
+                          <p className="text-xs text-[#7d89b8]">Influences novelty and stylistic exploration.</p>
+                        </div>
+                        <span className="rounded-full bg-[#ecf0ff] px-3 py-1 text-xs font-semibold text-[#243292]">
+                          {Math.round(analysisModel.parameters.creativity_bias * 100)}%
+                        </span>
+                      </div>
+                      <Slider
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={[analysisModel.parameters.creativity_bias]}
+                        onValueChange={(value) =>
+                          setAnalysisModel((prev) => ({
+                            ...prev,
+                            parameters: { ...prev.parameters, creativity_bias: value[0] ?? prev.parameters.creativity_bias },
+                          }))
+                        }
+                        className="[&>[data-slider-track]]:h-[6px] [&>[data-slider-track]]:rounded-full [&>[data-slider-track]]:bg-[#e3e9ff] [&>[data-slider-range]]:bg-[#7a94ff]"
+                      />
+                    </div>
+
+                    <div className="space-y-4">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <p className="text-sm font-semibold text-[#1c2451]">Color analysis</p>
+                          <p className="text-xs text-[#7d89b8]">Balances palette detection versus lighting cues.</p>
+                        </div>
+                        <span className="rounded-full bg-[#ecf0ff] px-3 py-1 text-xs font-semibold text-[#243292]">
+                          {Math.round(analysisModel.parameters.color_analysis * 100)}%
+                        </span>
+                      </div>
+                      <Slider
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={[analysisModel.parameters.color_analysis]}
+                        onValueChange={(value) =>
+                          setAnalysisModel((prev) => ({
+                            ...prev,
+                            parameters: { ...prev.parameters, color_analysis: value[0] ?? prev.parameters.color_analysis },
+                          }))
+                        }
+                        className="[&>[data-slider-track]]:h-[6px] [&>[data-slider-track]]:rounded-full [&>[data-slider-track]]:bg-[#e3e9ff] [&>[data-slider-range]]:bg-[#7a94ff]"
+                      />
+                    </div>
+
+                    <div className="space-y-4">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <p className="text-sm font-semibold text-[#1c2451]">Narrative depth</p>
+                          <p className="text-xs text-[#7d89b8]">Emphasizes storytelling beats in the output.</p>
+                        </div>
+                        <span className="rounded-full bg-[#ecf0ff] px-3 py-1 text-xs font-semibold text-[#243292]">
+                          {Math.round(analysisModel.parameters.narrative_depth * 100)}%
+                        </span>
+                      </div>
+                      <Slider
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={[analysisModel.parameters.narrative_depth]}
+                        onValueChange={(value) =>
+                          setAnalysisModel((prev) => ({
+                            ...prev,
+                            parameters: { ...prev.parameters, narrative_depth: value[0] ?? prev.parameters.narrative_depth },
+                          }))
+                        }
+                        className="[&>[data-slider-track]]:h-[6px] [&>[data-slider-track]]:rounded-full [&>[data-slider-track]]:bg-[#e3e9ff] [&>[data-slider-range]]:bg-[#7a94ff]"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </section>
+            </div>
+            <div className="space-y-6 lg:hidden">
+              {renderCurrentExtractionCard()}
+              {renderAttributeBreakdownCard()}
+              {renderModelNotesCard()}
+            </div>
+          </div>
+        </div>
+        <aside className="hidden w-full max-w-[400px] shrink-0 border-l border-[#dfe5ff] bg-white/97 text-[#1c2451] shadow-[0_0_40px_rgba(36,46,94,0.08)] lg:flex lg:h-screen lg:flex-col">
+          <div className="flex-1 overflow-y-auto px-6 pb-32 pt-10 space-y-6">
+            {renderCurrentExtractionCard()}
+            {renderAttributeBreakdownCard()}
+            {renderModelNotesCard()}
+          </div>
+        </aside>
+      </div>
+
+      <div className="fixed bottom-4 left-0 right-0 z-40 flex justify-center px-6">
+        <div className="w-full max-w-4xl space-y-3">
+          {chipReference && referenceFile && referencePreviewUrl ? (
+            <div className="inline-flex max-w-xs items-center gap-2 rounded-full border border-[#dfe5ff] bg-white/95 px-2.5 py-1.5 text-[10px] text-[#1c2451] shadow-sm">
+              <div className="relative h-7 w-7 overflow-hidden rounded-lg border border-[#dfe5ff] bg-[#f5f7ff]">
+                <img src={referencePreviewUrl ?? ''} alt="Reference preview" className="h-full w-full object-cover" />
+              </div>
+              <span className="min-w-0 truncate text-[10px] font-medium">{referenceFile?.name}</span>
+              <button
+                type="button"
+                onClick={clearReference}
+                className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#f4f6ff] text-[#8b96c1] transition hover:bg-[#e4e8ff] hover:text-[#4a6cff]"
+                aria-label="Remove reference"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          ) : null}
+
+          <div className="relative w-full rounded-3xl border border-[#dfe5ff] bg-white px-6 pb-3.5 pt-3.5 shadow-[0_20px_46px_rgba(74,96,144,0.16)]">
+            <div className="flex items-start gap-2.5">
+              <textarea
+                className="flex-1 resize-none overflow-y-auto bg-transparent px-1 text-[15px] leading-relaxed text-[#1c2451] outline-none placeholder:text-[#94a0c7]"
+                placeholder="Describe refinements you'd like in the prompt..."
+                value={assistInput}
+                onChange={(event) => {
+                  setAssistInput(event.target.value)
+                  const el = event.currentTarget
+                  el.style.height = 'auto'
+                  const lineHeight = 18
+                  const maxHeight = lineHeight * 5
+                  const newHeight = Math.min(el.scrollHeight, maxHeight)
+                  el.style.height = `${newHeight}px`
+                  el.style.overflowY = el.scrollHeight > maxHeight ? 'auto' : 'hidden'
+                }}
+                rows={1}
+                onKeyDown={(event) => {
+                  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'enter') {
+                    event.preventDefault()
+                    askAssistant()
+                  }
+                }}
+              />
+            </div>
+            <div className="mt-3 flex flex-wrap items-center justify-between text-[12px] text-[#6f7ba6]">
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => referenceInputRef.current?.click()}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 transition ${chipReference ? 'bg-[#edf1ff] text-[#1c2451] font-semibold' : 'text-[#7f8ab5] hover:text-[#1c2451]'}`}
+                >
+                  <Upload className="h-4 w-4" /> Reference
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChipEnhance((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 transition ${chipEnhance ? 'bg-[#edf1ff] text-[#1c2451] font-semibold' : 'text-[#7f8ab5] hover:text-[#1c2451]'}`}
+                >
+                  <Sparkles className="h-3 w-3" /> Enhance
+                </button>
+              </div>
+              <div className="mt-2 flex items-center gap-2.5 sm:mt-0">
+                <button
+                  type="button"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[#dfe5ff] bg-white text-[#1c2451] shadow-sm transition hover:bg-[#f4f6ff]"
+                >
+                  <Mic className="h-3.5 w-3.5" />
+                </button>
+                <Button
+                  type="button"
+                  onClick={askAssistant}
+                  disabled={assistLoading || !assistInput.trim()}
+                  className={`flex h-11 w-11 items-center justify-center rounded-full text-base font-semibold text-white shadow-[0_14px_32px_rgba(74,108,255,0.32)] transition ${assistInput.trim() ? 'bg-[#4a6cff] hover:bg-[#2f3fa0]' : 'bg-[#aeb9e3] cursor-not-allowed'}`}
+                  title={assistInput.trim() ? 'Send refinements' : 'Type something to enable'}
+                  aria-label="Send refinements"
+                >
+                  {assistLoading ? <Loader2 className="h-5 w-5 animate-spin" /> : <ArrowUp className="h-7 w-7" />}
+                </Button>
+              </div>
+            </div>
+            <input
+              ref={referenceInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={handleReferenceFileChange}
+            />
+          </div>
+        </div>
+      </div>
+
+      {assistOutput && (
+        <div className="fixed inset-0 z-[1040] flex items-center justify-center px-4 py-10">
+          <div className="absolute inset-0 bg-[#0b1126]/40 backdrop-blur-sm" aria-hidden="true" onClick={() => setAssistOutput('')} />
+          <div className="relative z-[1050] w-full max-w-3xl rounded-2xl border border-[#dfe5ff] bg-white shadow-[0_30px_80px_rgba(28,44,110,0.28)]">
+            <div className="flex items-center justify-between border-b border-[#e4e8ff] px-5 py-3">
+              <h2 className="text-sm font-semibold text-[#1c2451]">Assistant suggestion</h2>
+              <button
+                type="button"
+                onClick={() => setAssistOutput('')}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[#dfe5ff] text-[#4a5bb9] transition hover:border-[#4a6cff] hover:text-[#2f3fa0]"
+                aria-label="Close assistant output"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="max-h-[60vh] overflow-y-auto whitespace-pre-wrap px-5 py-4 text-sm text-[#1c2451]">
+              {assistOutput}
+            </div>
+            <div className="flex justify-end gap-2 border-t border-[#e4e8ff] bg-[#f8f9ff] px-5 py-3">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setResult((previous) => ({
+                    ...previous,
+                    longFormPrompt: assistOutput,
+                  }))
+                  setAssistOutput('')
+                }}
+              >
+                Replace prompt
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setResult((previous) => ({
+                    ...previous,
+                    longFormPrompt: `${previous.longFormPrompt}${previous.longFormPrompt ? '\n\n' : ''}${assistOutput}`,
+                  }))
+                  setAssistOutput('')
+                }}
+              >
+                Append prompt
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  )
+}

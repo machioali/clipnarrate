@@ -1,0 +1,40 @@
+{
+  "indexes": [],
+  "fieldOverrides": [
+    {
+      "collectionGroup": "editorProjects",
+      "fieldPath": "transcript",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "editorProjects",
+      "fieldPath": "transcriptPartial",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "editorProjects",
+      "fieldPath": "audioMetadata",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "editorProjects",
+      "fieldPath": "audioMetadataPartial",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "editorProjects",
+      "fieldPath": "candidateClips",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "editorProjects",
+      "fieldPath": "structuredClips",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "editorProjects",
+      "fieldPath": "videoMetadata",
+      "indexes": []
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // WARNING: This allows any client to write to the editorProjects collection.
+    // This is for development purposes only.
+    // For a production app, you must secure this with authentication rules.
+    // See: https://firebase.google.com/docs/firestore/security/get-started
+    match /editorProjects/{projectId} {
+      allow create, read, update: if true;
+    }
+
+    // WARNING: This allows any client to write to the projects collection.
+    // This is for development purposes only.
+    // For a production app, you must secure this with authentication rules.
+    // See: https://firebase.google.com/docs/firestore/security/get-started
+    match /projects/{projectId} {
+      allow create, read, update, delete: if true;
+    }
+
+    // This is a catch-all to keep the rest of your database secure
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
